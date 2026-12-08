@@ -1,0 +1,313 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Фото «Матрица»">
+<meta name="theme-color" content="#202124">
+<title>Контраст + «Матрица»</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #202124; color: #fff; font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+         padding: env(safe-area-inset-top) 12px env(safe-area-inset-bottom); }
+  h1 { font-size: 20px; margin: 14px 0 10px; }
+  .row { display: flex; flex-wrap: wrap; gap: 14px; align-items: flex-start; }
+  .col-main { flex: 1 1 360px; min-width: 0; }
+  .col-ctl { flex: 0 0 300px; max-width: 100%; }
+  button, .btn { background: #3c4043; color: #fff; border: 0; border-radius: 10px; padding: 12px 16px; font-size: 16px;
+                 cursor: pointer; display: inline-block; text-align: center; }
+  button:active, .btn:active { background: #5f6368; }
+  .primary { background: #f9ab00; color: #000; font-weight: 700; width: 100%; margin-top: 14px; }
+  .primary:disabled { opacity: .5; }
+  #stage { background: #101214; border-radius: 12px; min-height: 220px; display: flex; align-items: center;
+           justify-content: center; margin-top: 12px; overflow: hidden; }
+  #view { max-width: 100%; max-height: 70vh; display: none; -webkit-touch-callout: none; user-select: none;
+          -webkit-user-select: none; touch-action: manipulation; }
+  #hint { color: #9aa0a6; padding: 20px; text-align: center; }
+  .muted { color: #9aa0a6; font-size: 14px; margin: 6px 0; }
+  #thumbs { display: flex; gap: 6px; overflow-x: auto; margin-top: 10px; padding-bottom: 4px; }
+  #thumbs img { height: 58px; width: 58px; object-fit: cover; border-radius: 8px; border: 2px solid transparent; flex: none; }
+  #thumbs img.sel { border-color: #8ab4f8; }
+  label.ctl { display: block; margin: 12px 0 2px; }
+  label.ctl b { float: right; font-weight: 400; color: #9aa0a6; }
+  input[type=range] { width: 100%; }
+  .check { display: flex; gap: 8px; align-items: center; margin: 8px 0; }
+  select { background: #303134; color: #fff; border: 0; border-radius: 8px; padding: 8px; font-size: 15px; width: 100%; }
+  progress { width: 100%; height: 10px; margin-top: 10px; }
+  #results { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 10px; margin: 14px 0 30px; }
+  #results figure { margin: 0; background: #303134; border-radius: 10px; padding: 6px; }
+  #results img { width: 100%; border-radius: 6px; display: block; }
+  #results a { display: block; text-align: center; color: #8ab4f8; padding: 8px 0 2px; font-size: 14px; }
+  .hidden { display: none !important; }
+</style>
+</head>
+<body>
+<h1>Контраст + шумоподавление + «Матрица»</h1>
+
+<div class="row">
+  <div class="col-main">
+    <label class="btn" for="pick">📷 Выбрать фото</label>
+    <input id="pick" type="file" accept="image/*" multiple class="hidden">
+    <div id="thumbs"></div>
+    <div id="stage">
+      <div id="hint">Выберите одно или несколько фото</div>
+      <canvas id="view"></canvas>
+    </div>
+    <div class="muted" id="info">Зажмите палец / кнопку мыши на фото, чтобы увидеть оригинал.</div>
+  </div>
+
+  <div class="col-ctl">
+    <div class="check"><input type="checkbox" id="auto" checked><label for="auto">Авто: подбирать под каждое фото</label></div>
+
+    <label class="ctl">Контраст <b id="vC"></b></label>
+    <input type="range" id="sC" min="1" max="2" step="0.05" value="1.25">
+    <label class="ctl">Цвета «Матрицы» <b id="vG"></b></label>
+    <input type="range" id="sG" min="0" max="1" step="0.05" value="1">
+    <label class="ctl">Шумоподавление <b id="vD"></b></label>
+    <input type="range" id="sD" min="0" max="20" step="0.5" value="5">
+
+    <label class="ctl">Макс. размер результата</label>
+    <select id="maxSide">
+      <option value="2048">2048 px (быстро)</option>
+      <option value="3000" selected>3000 px</option>
+      <option value="4096">4096 px (медленно)</option>
+    </select>
+    <div class="muted">Телефоны ограничивают размер картинки в браузере, поэтому большие фото уменьшаются.</div>
+
+    <button id="reset" style="width:100%;margin-top:12px">Сбросить</button>
+    <button id="run" class="primary">Обработать все фото</button>
+    <progress id="bar" value="0" max="1" class="hidden"></progress>
+    <div class="muted" id="status"></div>
+    <button id="share" class="hidden" style="width:100%;margin-top:8px">Поделиться / сохранить в «Фото»</button>
+    <button id="dlall" class="hidden" style="width:100%;margin-top:8px">Скачать все</button>
+  </div>
+</div>
+
+<div id="results"></div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const clamp = (v, a, b) => v < a ? a : v > b ? b : v;
+const PREVIEW = 900;
+
+const items = [];          // {file, url}
+let curIdx = -1, baseData = null, resData = null, job = null, setting = false;
+let outBlobs = [];         // готовые File
+
+const view = $("view"), vctx = view.getContext("2d", { willReadFrequently: true });
+
+// ───────── обработка ─────────
+
+async function denoise(id, strength, yieldRows) {
+  if (strength <= 0) return id;
+  const { width: w, height: h, data: src } = id;
+  const out = new Uint8ClampedArray(src.length);
+  const R = 2, sc = Math.max(1, strength * 3), inv = 1 / (2 * sc * sc);
+  const lut = new Float32Array(256);
+  for (let d = 0; d < 256; d++) lut[d] = Math.exp(-d * d * inv);
+  const ws = [];
+  for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++)
+    ws.push([dx, dy, Math.exp(-(dx * dx + dy * dy) / (2 * 1.5 * 1.5))]);
+  for (let y = 0; y < h; y++) {
+    if (yieldRows && (y & 31) === 0) await new Promise(r => setTimeout(r, 0));
+    for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4, r0 = src[i], g0 = src[i + 1], b0 = src[i + 2];
+      let sr = 0, sg = 0, sb = 0, sw = 0;
+      for (let k = 0; k < ws.length; k++) {
+        const xx = x + ws[k][0], yy = y + ws[k][1];
+        if (xx < 0 || xx >= w || yy < 0 || yy >= h) continue;
+        const j = (yy * w + xx) * 4;
+        const dd = (Math.abs(src[j] - r0) + Math.abs(src[j + 1] - g0) + Math.abs(src[j + 2] - b0)) / 3;
+        const wt = ws[k][2] * lut[dd | 0];
+        sr += src[j] * wt; sg += src[j + 1] * wt; sb += src[j + 2] * wt; sw += wt;
+      }
+      out[i] = sr / sw; out[i + 1] = sg / sw; out[i + 2] = sb / sw; out[i + 3] = 255;
+    }
+  }
+  id.data.set(out);
+  return id;
+}
+
+// контраст (как ImageEnhance.Contrast) + «Матрица» (приглушить цвета, зелёный в тенях, холодные света)
+function colorPass(id, factor, grade) {
+  const d = id.data, n = d.length / 4;
+  let s = 0;
+  for (let i = 0; i < d.length; i += 4) s += 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+  const mean = s / n;
+  const mk = (mul, lift) => { const t = new Float32Array(256);
+    for (let v = 0; v < 256; v++) { const x = v / 255; t[v] = clamp(255 * (x * mul + lift * (1 - x) * (1 - x)), 0, 255); }
+    return t; };
+  const LR = mk(0.86, 0), LG = mk(1.02, 0.07), LB = mk(0.84, 0.01);
+  for (let i = 0; i < d.length; i += 4) {
+    let r = clamp(mean + factor * (d[i] - mean), 0, 255);
+    let g = clamp(mean + factor * (d[i + 1] - mean), 0, 255);
+    let b = clamp(mean + factor * (d[i + 2] - mean), 0, 255);
+    if (grade > 0) {
+      const l = 0.299 * r + 0.587 * g + 0.114 * b;
+      const r2 = LR[clamp(Math.round(l + 0.75 * (r - l)), 0, 255)];
+      const g2 = LG[clamp(Math.round(l + 0.75 * (g - l)), 0, 255)];
+      const b2 = LB[clamp(Math.round(l + 0.75 * (b - l)), 0, 255)];
+      r += (r2 - r) * grade; g += (g2 - g) * grade; b += (b2 - b) * grade;
+    }
+    d[i] = r; d[i + 1] = g; d[i + 2] = b;
+  }
+  return id;
+}
+
+// подбор настроек под конкретное фото: [контраст, «Матрица», шумоподавление]
+function analyze(im) {
+  const W = im.naturalWidth, H = im.naturalHeight;
+  const k = Math.min(1, 800 / Math.max(W, H));
+  const tw = Math.max(1, Math.round(W * k)), th = Math.max(1, Math.round(H * k));
+  let c = document.createElement("canvas"); c.width = tw; c.height = th;
+  let x = c.getContext("2d", { willReadFrequently: true }); x.drawImage(im, 0, 0, tw, th);
+  let d = x.getImageData(0, 0, tw, th).data, n = tw * th, sum = 0, sum2 = 0, rs = 0, gs = 0, bs = 0;
+  for (let i = 0; i < d.length; i += 4) {
+    const l = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+    sum += l; sum2 += l * l; rs += d[i]; gs += d[i + 1]; bs += d[i + 2];
+  }
+  const mean = sum / n, std = Math.sqrt(Math.max(0, sum2 / n - mean * mean));
+  const factor = clamp(64 / Math.max(std, 1), 1, 1.7);
+
+  // шум: оценка по Иммеркеру на центральном куске в полном разрешении
+  const cw = Math.min(W, 800), ch = Math.min(H, 800), sx = (W - cw) >> 1, sy = (H - ch) >> 1;
+  c = document.createElement("canvas"); c.width = cw; c.height = ch;
+  x = c.getContext("2d", { willReadFrequently: true }); x.drawImage(im, sx, sy, cw, ch, 0, 0, cw, ch);
+  d = x.getImageData(0, 0, cw, ch).data;
+  const g = new Float32Array(cw * ch);
+  for (let i = 0, j = 0; i < d.length; i += 4, j++) g[j] = 0.299 * d[i] + 0.587 * d[i + 1] + 0.114 * d[i + 2];
+  let acc = 0, sigma = 0;
+  if (cw > 4 && ch > 4) {
+    for (let yy = 1; yy < ch - 1; yy++) for (let xx = 1; xx < cw - 1; xx++) {
+      const p = yy * cw + xx;
+      const v = g[p - cw - 1] - 2 * g[p - cw] + g[p - cw + 1] - 2 * g[p - 1] + 4 * g[p] - 2 * g[p + 1]
+              + g[p + cw - 1] - 2 * g[p + cw] + g[p + cw + 1];
+      acc += Math.abs(v);
+    }
+    sigma = Math.sqrt(Math.PI / 2) / (6 * (cw - 2) * (ch - 2)) * acc;
+  }
+  const dn = clamp((sigma - 1.5) * 1.2, 0, 14);
+
+  let grade = 0.9;
+  if (mean > 170) grade = 0.6; else if (mean < 60) grade = 0.8;
+  if (gs / n - (rs / n + bs / n) / 2 > 25) grade *= 0.6;
+  return [Math.round(factor * 20) / 20, Math.round(grade * 20) / 20, Math.round(dn * 2) / 2];
+}
+
+// ───────── интерфейс ─────────
+
+const loadImg = url => new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = url; });
+
+function showVals() { $("vC").textContent = (+$("sC").value).toFixed(2); $("vG").textContent = (+$("sG").value).toFixed(2); $("vD").textContent = (+$("sD").value).toFixed(1); }
+function setVals(c, g, d) { setting = true; $("sC").value = c; $("sG").value = g; $("sD").value = d; setting = false; showVals(); }
+
+$("pick").addEventListener("change", e => {
+  for (const f of e.target.files) items.push({ file: f, url: URL.createObjectURL(f) });
+  e.target.value = "";
+  drawThumbs();
+  if (curIdx < 0 && items.length) select(0);
+});
+
+function drawThumbs() {
+  const box = $("thumbs"); box.innerHTML = "";
+  items.forEach((it, i) => {
+    const im = document.createElement("img"); im.src = it.url; if (i === curIdx) im.className = "sel";
+    im.onclick = () => select(i); box.appendChild(im);
+  });
+}
+
+async function select(i) {
+  curIdx = i; drawThumbs();
+  const it = items[i];
+  let im;
+  try { im = await loadImg(it.url); } catch { $("status").textContent = "Не удалось открыть " + it.file.name; return; }
+  const k = Math.min(1, PREVIEW / Math.max(im.naturalWidth, im.naturalHeight));
+  view.width = Math.round(im.naturalWidth * k); view.height = Math.round(im.naturalHeight * k);
+  vctx.drawImage(im, 0, 0, view.width, view.height);
+  baseData = vctx.getImageData(0, 0, view.width, view.height);
+  if ($("auto").checked) setVals(...analyze(im));
+  view.style.display = "block"; $("hint").classList.add("hidden");
+  $("info").textContent = `${it.file.name} — ${im.naturalWidth}×${im.naturalHeight}. Зажмите фото, чтобы увидеть оригинал.`;
+  render();
+}
+
+async function render() {
+  job = null;
+  if (!baseData) return;
+  const my = Symbol(); job = my;
+  const id = new ImageData(new Uint8ClampedArray(baseData.data), baseData.width, baseData.height);
+  await denoise(id, +$("sD").value, true);
+  if (job !== my && job !== null) return;       // пришёл более свежий запрос
+  colorPass(id, +$("sC").value, +$("sG").value);
+  resData = id; vctx.putImageData(id, 0, 0);
+}
+
+let t = null;
+function onSlider() { showVals(); if (setting) return; $("auto").checked = false; clearTimeout(t); t = setTimeout(render, 300); }
+["sC", "sG", "sD"].forEach(id => $(id).addEventListener("input", onSlider));
+$("auto").addEventListener("change", () => { if ($("auto").checked && curIdx >= 0) select(curIdx); });
+$("reset").addEventListener("click", () => { $("auto").checked = false; setVals(1.25, 1, 5); render(); });
+
+const showOrig = on => { if (baseData) vctx.putImageData(on ? baseData : (resData || baseData), 0, 0); };
+view.addEventListener("pointerdown", e => { view.setPointerCapture(e.pointerId); showOrig(true); });
+["pointerup", "pointercancel"].forEach(ev => view.addEventListener(ev, () => showOrig(false)));
+view.addEventListener("contextmenu", e => e.preventDefault());
+
+// ───────── пакетная обработка ─────────
+
+$("run").addEventListener("click", async () => {
+  if (!items.length) { alert("Сначала выберите фото."); return; }
+  const auto = $("auto").checked, manual = [+$("sC").value, +$("sG").value, +$("sD").value], maxSide = +$("maxSide").value;
+  $("run").disabled = true; $("bar").classList.remove("hidden"); $("bar").max = items.length; $("bar").value = 0;
+  $("results").innerHTML = ""; outBlobs = []; $("share").classList.add("hidden"); $("dlall").classList.add("hidden");
+  let ok = 0;
+  for (let i = 0; i < items.length; i++) {
+    const it = items[i];
+    $("status").textContent = `Обработка ${i + 1} из ${items.length}: ${it.file.name}`;
+    await new Promise(r => setTimeout(r, 30));
+    try {
+      const im = await loadImg(it.url);
+      const [c, g, d] = auto ? analyze(im) : manual;
+      const k = Math.min(1, maxSide / Math.max(im.naturalWidth, im.naturalHeight));
+      const cv = document.createElement("canvas"); cv.width = Math.round(im.naturalWidth * k); cv.height = Math.round(im.naturalHeight * k);
+      const cx = cv.getContext("2d", { willReadFrequently: true }); cx.drawImage(im, 0, 0, cv.width, cv.height);
+      let id = cx.getImageData(0, 0, cv.width, cv.height);
+      await denoise(id, d, true); colorPass(id, c, g); cx.putImageData(id, 0, 0);
+      const blob = await new Promise(r => cv.toBlob(r, "image/jpeg", 0.95));
+      const name = it.file.name.replace(/\.[^.]+$/, "") + "_matrix.jpg";
+      const file = new File([blob], name, { type: "image/jpeg" });
+      outBlobs.push(file);
+      const url = URL.createObjectURL(blob);
+      const fig = document.createElement("figure");
+      fig.innerHTML = `<img src="${url}" alt=""><a href="${url}" download="${name}">Скачать</a>`;
+      $("results").appendChild(fig);
+      ok++;
+    } catch (e) { $("status").textContent = `Ошибка: ${it.file.name}: ${e.message || e}`; }
+    $("bar").value = i + 1;
+  }
+  $("run").disabled = false;
+  $("status").textContent = `Готово: ${ok} из ${items.length}. На iPhone: нажмите и удерживайте фото → «Добавить в Фото».`;
+  if (outBlobs.length) {
+    $("dlall").classList.remove("hidden");
+    if (navigator.canShare && navigator.canShare({ files: outBlobs })) $("share").classList.remove("hidden");
+  }
+  $("results").scrollIntoView({ behavior: "smooth" });
+});
+
+$("share").addEventListener("click", async () => {
+  try { await navigator.share({ files: outBlobs, title: "Фото «Матрица»" }); } catch (e) { /* отмена */ }
+});
+$("dlall").addEventListener("click", async () => {
+  for (const f of outBlobs) {
+    const a = document.createElement("a"); a.href = URL.createObjectURL(f); a.download = f.name;
+    document.body.appendChild(a); a.click(); a.remove();
+    await new Promise(r => setTimeout(r, 400));
+  }
+});
+
+showVals();
+</script>
+</body>
+</html>
